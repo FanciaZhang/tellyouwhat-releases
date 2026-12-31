@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+import admission
 import artifact
 import prepare
 import publish
@@ -89,6 +90,25 @@ class Handoff(unittest.TestCase):
             else:
                 artifact.check_admission(package, None)
 
+    def test_live_admission_requires_unchanged_active_gateway(self):
+        for app, build in [("journal", "84"), ("health", "13.0.1")]:
+            package = artifact.Package(app, "1.0", build, DIGEST, len(DATA))
+            proof = dict(app=app, build=build, verified=True, test_source=SHA, image_id="sha256:" + DIGEST,
+                         running_configuration_verified=True, build_allowlist=True, changed=True)
+            self.record.write_text(json.dumps(proof))
+            live = dict(proof, changed=False)
+            with patch.object(admission, "query", return_value=live) as call:
+                self.assertEqual(admission.verify_live(package, self.record), live)
+                call.assert_called_once_with(app, build, SHA)
+            for bad in [dict(changed=True), dict(test_source=TREE), dict(build="42"), dict(verified=False),
+                        dict(image_id="other"), dict(build_allowlist=False)]:
+                with patch.object(admission, "query", return_value=dict(live, **bad)), self.assertRaises(SystemExit):
+                    admission.verify_live(package, self.record)
+        with patch.object(admission, "query") as call:
+            for app in ("birthday", "albums"):
+                admission.verify_live(artifact.Package(app, "1.0", "15", DIGEST, len(DATA)), None)
+            call.assert_not_called()
+
     def test_profiles(self):
         devices = {}
         team = "EXAMPLE"
@@ -159,6 +179,7 @@ class Publication(unittest.TestCase):
         self.git("git", "push", "-q", "origin", "main", cwd=site)
         self.records = {}
         self.uploads = 0
+        self.enterContext(patch.object(publish, "verify_live", return_value=None))
         self.enterContext(patch.object(publish, "run", side_effect=self.command))
         self.enterContext(patch.object(verify, "fetch", side_effect=self.fetch))
 
@@ -186,9 +207,13 @@ class Publication(unittest.TestCase):
             self.records[tag]["assets"].append(dict(name=args[4].name, size=len(DATA), state="uploaded",
                 id=10, digest="sha256:" + DIGEST, browser_download_url="temporary"))
         elif action == "edit":
-            self.assertIn("--draft=false", args)
-            self.records[tag].update(draft=False, published_at="2026-01-01")
-            self.records[tag]["assets"][0]["browser_download_url"] = verify.urls(self.package)[1]
+            self.records[tag]["body"] = args[-1]
+            if "--draft=false" in args:
+                self.assertNotIn(prepare.SITE, args[-1])
+                self.records[tag].update(draft=False, published_at="2026-01-01")
+                self.records[tag]["assets"][0]["browser_download_url"] = verify.urls(self.package)[1]
+            else:
+                self.assertIn(verify.urls(self.package)[0], args[-1])
         else:
             self.fail(action)
 
@@ -211,7 +236,7 @@ class Publication(unittest.TestCase):
         work = Path(tempfile.mkdtemp(dir=self.root))
         ipa = work / self.package.filename
         ipa.write_bytes(DATA)
-        args = publish.argparse.Namespace(publish=True, full=True, source=SHA, tree=TREE,
+        args = publish.argparse.Namespace(publish=True, admission=None, full=True, source=SHA, tree=TREE,
                                          evidence=work / "checks.json", private_context={})
         publish.deliver(self.package, ipa, None, work, args)
         receipt, = work.glob("*.json")
@@ -247,12 +272,27 @@ class Publication(unittest.TestCase):
             records[tag] = updated
         self.assertEqual(publish.expired(self.package, records), [])
 
+    def test_stale_admission_leaves_draft_and_download_failure_leaves_no_page(self):
+        with patch.object(publish, "verify_live", side_effect=SystemExit("stale")):
+            with self.assertRaisesRegex(SystemExit, "stale"):
+                self.deliver("journal", "84")
+        self.assertTrue(self.records[self.package.tag]["draft"])
+        with patch.object(publish, "verify_download", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                self.deliver("journal", "84")
+        self.assertFalse(self.records[self.package.tag]["draft"])
+        self.assertNotIn(self.package.tag, self.fetch(prepare.SITE + "/").read().decode())
+        self.deliver("journal", "84")
+        self.assertEqual(self.uploads, 1)
+
     def test_interruption_retry_conflict(self):
         with patch.object(publish, "wait_pages", side_effect=TimeoutError):
             with self.assertRaises(TimeoutError):
                 self.deliver("journal", "84")
-        self.assertTrue(self.records[self.package.tag]["draft"])
+        self.assertFalse(self.records[self.package.tag]["draft"])
+        self.assertNotIn(prepare.SITE, self.records[self.package.tag]["body"])
         self.deliver("journal", "84")
+        self.assertIn(prepare.SITE, self.records[self.package.tag]["body"])
         self.deliver("journal", "84")
         self.records[self.package.tag]["assets"][0]["digest"] = "sha256:" + "0" * 64
         with self.assertRaises(SystemExit):

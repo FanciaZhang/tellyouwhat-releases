@@ -14,6 +14,7 @@ import urllib.error
 import zipfile
 from pathlib import Path
 
+from admission import verify_live
 from artifact import API_APPS, PREFIXES, check_admission, inspect, read
 from prepare import REPO, SITE, catalog, render, require
 from verify import check_pages, urls, verify_download, wait_pages
@@ -41,17 +42,22 @@ def check_asset(package, release):
             and asset["digest"] == "sha256:" + package.sha, "同标签附件与已验签的包不一致，未覆盖")
 
 
+def pending_notes(package):
+    return f"SHA-256 `{package.sha}`"
+
+
 def stage(package, ipa, release):
     link, _ = urls(package)
     if release is None:
         require(not run("git", "ls-remote", "--tags", f"https://github.com/{REPO}.git",
                         "refs/tags/" + package.tag), "已保留的历史标签不能复用")
-        notes = f"在已登记设备上用 Safari 打开 [安装{package.title}]({link})。\n\nSHA-256 `{package.sha}`"
+        notes = pending_notes(package)
         run("gh", "release", "create", package.tag, "--repo", REPO, "--draft", "--prerelease",
             "--title", f"{package.title}开发版 {package.version}（{package.build}）", "--notes", notes)
         release = releases()[package.tag]
     if release["draft"]:
-        require(release["prerelease"] and link in release["body"] and package.sha in release["body"],
+        require(release["prerelease"] and (release["body"].strip() == pending_notes(package)
+                or (link in release["body"] and package.sha in release["body"])),
                 "草稿与待发布版本不符")
     if release["draft"] and not release["assets"]:
         run("gh", "release", "upload", package.tag, ipa, "--repo", REPO)
@@ -77,20 +83,19 @@ def push_pages(repo, tag, paths):
     return run("git", "rev-parse", "HEAD", cwd=repo)
 
 
-def publish(package, ipa, icon, work, release):
-    release = stage(package, ipa, release)
-    if release["draft"]:
-        repo = clone(work, "site")
-        render(repo, package, icon, urls(package)[1])
-        paths = ["index.html", package.tag + "/index.html", package.tag + "/manifest.xml"]
-        if (repo / package.tag / "icon.png").is_file():
-            paths.append(package.tag + "/icon.png")
-        commit = push_pages(repo, package.tag, paths)
-        wait_pages(package)
-        run("gh", "release", "edit", package.tag, "--repo", REPO, "--target", commit,
-            "--draft=false", "--prerelease")
-        release = releases()[package.tag]
-    return release
+def publish_pages(package, icon, work, release):
+    # A previously published asset can resume here after a Pages or network failure.
+    repo = clone(work, "site")
+    render(repo, package, icon, urls(package)[1])
+    paths = ["index.html", package.tag + "/index.html", package.tag + "/manifest.xml"]
+    if (repo / package.tag / "icon.png").is_file():
+        paths.append(package.tag + "/icon.png")
+    push_pages(repo, package.tag, paths)
+    wait_pages(package)
+    if (release["body"] or "").strip() == pending_notes(package):
+        link, _ = urls(package)
+        notes = f"在已登记设备上用 Safari 打开 [安装{package.title}]({link})。\n\n{pending_notes(package)}"
+        run("gh", "release", "edit", package.tag, "--repo", REPO, "--notes", notes)
 
 
 def expired(package, records):
@@ -133,11 +138,22 @@ def prune(package, work):
 def deliver(package, ipa, icon, work, args):
     release = releases().get(package.tag)
     if args.publish:
-        release = publish(package, ipa, icon, work, release)
+        release = stage(package, ipa, release)
+    if args.publish or args.admission:
+        live = verify_live(package, args.admission)
+        if live:
+            args.private_context["liveAdmission"] = live
+    if args.publish and release["draft"]:
+        run("gh", "release", "edit", package.tag, "--repo", REPO, "--draft=false",
+            "--prerelease", "--notes", pending_notes(package))
+        release = releases()[package.tag]
     check_asset(package, release)
     require(not release["draft"], "Release 尚未公开")
-    check_pages(package)
     verify_download(package, ipa, args.full)
+    if args.publish:
+        publish_pages(package, icon, work, release)
+    else:
+        check_pages(package)
     link, asset = urls(package)
     receipt = dict(tag=package.tag, app=package.app, version=package.version, build=package.build,
                    source=args.source, tree=args.tree, sha256=package.sha, bytes=package.size,
