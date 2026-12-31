@@ -149,9 +149,13 @@ def inspect(app, ipa, evidence, source, tree, work, team):
     require(re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", version) and re.fullmatch(pattern, build),
             "版本或构建号无效")
     package = Package(app, version, build, digest, ipa.stat().st_size)
+    return inspect_package(package, ipa, work, team)
+
+
+def inspect_package(package, ipa, work, team):
     require(ipa.suffix == ".ipa" and 0 < package.size < 2 * 1024**3, "需要小于 2 GiB 的 IPA")
     with ipa.open("rb") as f:
-        require(hashlib.file_digest(f, "sha256").hexdigest() == digest, "安装包与交付记录摘要不一致")
+        require(hashlib.file_digest(f, "sha256").hexdigest() == package.sha, "安装包与交付记录摘要不一致")
     with zipfile.ZipFile(ipa) as archive:
         for member in archive.infolist():
             path = PurePosixPath(member.filename)
