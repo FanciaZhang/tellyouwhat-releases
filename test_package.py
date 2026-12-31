@@ -1,4 +1,5 @@
 import argparse
+import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -53,6 +54,41 @@ class LocalPackage(unittest.TestCase):
             self.assertEqual(export_record(app, self.args.output / 'checks.json', SHA, TREE),
                              ('1.0', '8', hashlib.sha256(b'signed ipa').hexdigest()))
             self.assertEqual((self.args.output / 'development.ipa').read_bytes(), b'signed ipa')
+
+    def test_manual_album_profile_must_match_installed_identity(self):
+        now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+        day = datetime.timedelta(days=1)
+        bundle = package.PREFIXES["albums"]
+        identity = hashlib.sha1(b"local distribution certificate").hexdigest().upper()
+        profile = dict(UUID="recent", IsXcodeManaged=False, TeamIdentifier=["TEAM"], Platform=["iOS"],
+                       ProvisionedDevices=["fixture"], DeveloperCertificates=[b"local distribution certificate"],
+                       CreationDate=now - 2*day, ExpirationDate=now + day,
+                       Entitlements={"application-identifier": "TEAM." + bundle, "get-task-allow": False})
+        wrong = [
+            dict(ExpirationDate=now-day), dict(TeamIdentifier=["OTHER"]), dict(IsXcodeManaged=True),
+            dict(DeveloperCertificates=[b"other"]), dict(ProvisionedDevices=[]), dict(ProvisionsAllDevices=True),
+            dict(Platform=["watchOS"]), dict(Entitlements={**profile["Entitlements"], "get-task-allow": True}),
+            dict(Entitlements={**profile["Entitlements"], "application-identifier": "TEAM.other"}),
+        ]
+        directory = self.home / "Library/Developer/Xcode/UserData/Provisioning Profiles"
+        directory.mkdir(parents=True)
+        for index, change in enumerate(wrong):
+            candidate = {**profile, "CreationDate": now - day, "UUID": str(index), **change}
+            (directory / f"{index}.mobileprovision").write_bytes(plistlib.dumps(candidate))
+        with patch.object(Path, "home", return_value=self.home), \
+                patch.object(package, "output", return_value=f'1) {identity} "Apple Distribution: Fixture"'), \
+                patch.object(package.subprocess, "check_output", side_effect=lambda args, **kw: args[-1].read_bytes()):
+            self.assertEqual(package.options("albums", "TEAM")["signingStyle"], "automatic")
+            older = dict(profile, UUID="older", CreationDate=now-3*day)
+            (directory / "older.mobileprovision").write_bytes(plistlib.dumps(older))
+            (directory / "new.mobileprovision").write_bytes(plistlib.dumps(profile))
+            export = package.options("albums", "TEAM")
+            self.assertEqual(export["signingStyle"], "manual")
+            self.assertEqual(export["provisioningProfiles"], {bundle: "recent"})
+            self.assertEqual(export["signingCertificate"], "Apple Distribution")
+            self.assertEqual(package.options("journal", "TEAM")["signingStyle"], "automatic")
+            update = package.options("albums", "TEAM", allow_provisioning_updates=True)
+            self.assertEqual(update["signingStyle"], "automatic")
 
     def test_provisioning_updates_require_explicit_opt_in(self):
         self.args.allow_provisioning_updates = True

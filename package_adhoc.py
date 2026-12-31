@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from artifact import Package, inspect_package
+from artifact import PREFIXES, Package, inspect_package
 from prepare import require
 
 MAINTENANCE = Path.home() / "Library/Application Support/XcodeMaintenance"
@@ -42,11 +42,48 @@ def source_tree(source):
     return output("git", "rev-parse", "HEAD^{tree}")
 
 
-def options(app, team):
+def local_album_profile(team, bundle):
+    """Select a locally installed manual Ad Hoc profile for the standalone app."""
+    identities = output("security", "find-identity", "-v", "-p", "codesigning")
+    certificates = {digest.lower() for digest in re.findall(
+        r'\b([0-9A-Fa-f]{40})\s+"(?:Apple Distribution|iPhone Distribution):', identities)}
+    if not certificates:
+        return None
+    now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+    candidates = []
+    for folder in ("Developer/Xcode/UserData", "MobileDevice"):
+        directory = Path.home() / "Library" / folder / "Provisioning Profiles"
+        for path in directory.glob("*.mobileprovision"):
+            try:
+                profile = plistlib.loads(subprocess.check_output(
+                    ["security", "cms", "-D", "-i", path], stderr=subprocess.DEVNULL))
+                ent = profile["Entitlements"]
+                if (profile.get("IsXcodeManaged") or profile.get("ProvisionsAllDevices")
+                        or "iOS" not in profile["Platform"] or not profile.get("ProvisionedDevices")
+                        or profile["TeamIdentifier"] != [team]
+                        or ent["application-identifier"] != team + "." + bundle
+                        or ent.get("get-task-allow") is not False
+                        or not profile["CreationDate"] <= now < profile["ExpirationDate"]):
+                    continue
+                # The system keychain identifies signing identities by the certificate fingerprint.
+                if any(hashlib.sha1(cert).hexdigest() in certificates for cert in profile["DeveloperCertificates"]):
+                    candidates.append((profile["CreationDate"], profile["UUID"]))
+            except (OSError, subprocess.CalledProcessError, plistlib.InvalidFileException, KeyError, TypeError, ValueError):
+                continue
+    return max(candidates)[1] if candidates else None
+
+
+def options(app, team, *, allow_provisioning_updates=False):
     values = dict(method="release-testing", destination="export", teamID=team,
                   signingStyle="automatic", manageAppVersionAndBuildNumber=False)
     if app == "journal":
         values["iCloudContainerEnvironment"] = "Production"
+    elif app == "albums" and not allow_provisioning_updates:
+        bundle = PREFIXES[app]
+        profile = local_album_profile(team, bundle)
+        if profile:
+            values.update(signingStyle="manual", signingCertificate="Apple Distribution",
+                          provisioningProfiles={bundle: profile}, thinning="<none>")
     return values
 
 
@@ -118,7 +155,8 @@ def package_local(args, work, tree):
     xcode(work, "archive", *config, *signing, "-destination", "generic/platform=iOS", "-archivePath", archive,
           "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym", "archive")
     plist = work / "ExportOptions.plist"
-    plist.write_bytes(plistlib.dumps(options(args.app, args.team)))
+    export = options(args.app, args.team, allow_provisioning_updates=args.allow_provisioning_updates)
+    plist.write_bytes(plistlib.dumps(export))
     xcode(work, "export", "-exportArchive", *signing, "-archivePath", archive, "-exportOptionsPlist", plist,
           "-exportPath", work / "export")
     record_export(args, work, tree, tests, summary)
