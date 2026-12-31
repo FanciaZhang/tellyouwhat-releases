@@ -100,6 +100,7 @@ def check_admission(package, path):
             and result["verified"] is True and result["running_configuration_verified"] is True
             and result["build_allowlist"] is True and re.fullmatch("[a-f0-9]{40}", result["test_source"])
             and re.fullmatch("sha256:[a-f0-9]{64}", result["image_id"]), "测试网关放行记录不匹配")
+    return result
 
 
 def verify_profiles(package, root, team):
