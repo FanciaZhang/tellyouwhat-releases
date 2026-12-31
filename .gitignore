@@ -1,0 +1,11 @@
+*.ipa
+*.mobileprovision
+*.p12
+*.p8
+*.pem
+*.xcarchive
+*.dSYM
+*.zip
+.env*
+.DS_Store
+__pycache__/
