@@ -9,3 +9,8 @@
 .env*
 .DS_Store
 __pycache__/
+
+# Private handoff and verification records
+*.json
+*.mobileconfig
+*.key

@@ -1,21 +1,39 @@
 # 告你系列开发版
 
-在已登记的 iPhone 或 iPad 上用 Safari 打开 [安装页面](https://fanciazhang.github.io/tellyouwhat-releases/)，选择需要的版本。
+在已登记的 iPhone 或 iPad 上用 Safari 打开 [安装页面](https://fanciazhang.github.io/tellyouwhat-releases/)，选择 App 和版本。
 
-[Releases](https://github.com/FanciaZhang/tellyouwhat-releases/releases) 提供 Ad Hoc 安装包和 SHA-256 校验值。下载链接公开，只有签名时已包含的设备才能安装。开发版使用独立的 App 身份。
+[Releases](https://github.com/FanciaZhang/tellyouwhat-releases/releases) 提供 Ad Hoc 安装包和 SHA-256 校验值。页面与附件均可公开下载，设备须在签名时已登记才能安装。**包内的描述文件包含登记设备的标识**，仅分发已获准公开的开发包。不要在此仓库上传 App 源码、签名私钥、测试数据、设备列表或内部交付记录。
 
-## 发布约定
+## 从 App 仓库交付
 
-每个构建独立发布，标签格式为 `应用-版本号-构建号`，例如 `journal-1.0-84`。发布时使用已完成签名和交付检查的开发包。IPA 只作为 Release 附件上传。应用源码、证书私钥、测试数据和内部交付记录留在各自的私有环境。
+在受信任的 Mac 上使用 Python 3.11 以上版本、Xcode、Git 和已登录的 GitHub CLI。将 `TELLYOUWHAT_RELEASES` 设为本仓库已审阅的本地副本路径。在私有 App 仓库根目录执行对应入口，共用本仓库的 `publish.py`。开发者只需在发布时有写入本仓库的权限。生成的安装链接无需登录。
 
-## 准备新版本
+| App | 入口 | 私有交付记录 | 测试网关 |
+| --- | --- | --- | --- |
+| 告你手记 journal | `scripts/publish-adhoc` | checks.json | 需要 |
+| 告你健康 health | `Scripts/CI/publish-adhoc` | delivery-manifest.json | 需要 |
+| 告你生日 birthday | `Scripts/CI/publish-adhoc` | delivery-manifest.json | 跳过 |
+| 告你相册 albums | `scripts/publish-adhoc` | 交付验证.json 或 checks.json | 跳过 |
 
-在 macOS 上使用 Python 3.11 或更高版本、Xcode 和已登录的 GitHub CLI。先在对应 App 的发布流程里完成签名、嵌入目标、环境和服务可用性检查。确认本仓库的 main 已同步，工作区干净。使用交付记录中核验过的 SHA-256 运行以下命令。
+1. 按各 App 的流程核对获准的源码、测试结果、Debug 开发环境、主包和所有嵌入目标的签名及隔离。只使用最终 Ad Hoc 导出包。私有 preview、直接装机、TestFlight 和正式版流程都不会触发这里的公开发布。
+2. 健康和生日从同一次成功的私有 preview 取回 `export/*.ipa`、`adhoc-verification.json` 和 `delivery-manifest.json`，后两者同目录。核对原 CI 和 preview 的运行编号、尝试编号及提交。保留带点的完整构建号。
+3. 手记和相册的本地检查记录应来自实际验收，含 `verified=true`、`ipaSHA256` 及 `source` 下的 `source_commit`、`source_tree`、`configuration=Debug`、`version`、`build`。相册也可直接用已有的交付验证记录，含 `source` 完整提交号、`configuration`、`version`、`build`、`ipaSHA256`、`registeredDeviceCount` 和 `simulatorRegressionTestsPassed`。勿根据待上传文件临时补造验收结果。
+4. 在本地校验后，手记和健康按后端操作手册放行测试构建号，核实公网测试 API 并保留回执。生日和相册省略 `--admission`。
 
 ```sh
-python3 prepare.py /path/to/verified.ipa "$VERIFIED_SHA256"
+# entry 取上表的相对路径，sha 为已批准的 App 完整提交号
+"$entry" --source "$sha" --ipa "$ipa" --evidence "$record"
+# 已获授权的手记或健康，用原导出包和测试放行回执
+"$entry" --source "$sha" --ipa "$ipa" --evidence "$record" --admission "$receipt" --publish
+# 已获授权的生日或相册
+"$entry" --source "$sha" --ipa "$ipa" --evidence "$record" --publish
 ```
 
-脚本会读取已签名 IPA 的标识与版本，创建或复用对应的预发布草稿，核对 GitHub 附件的大小与摘要，然后生成安装页。核对输出后，提交并推送首页及该标签目录。等待 GitHub Pages 部署成功，再运行 `gh release edit "$TAG" --draft=false` 发布对应草稿，其中 `TAG` 为脚本输出的标签。发布后从安装页跟随清单，匿名验证分段下载和整包摘要。
+默认只校验本地文件。用 `--verify` 替换 `--publish` 可只读复核已公开的版本。首次接入、排查下载问题时追加 `--full` 匿名整包回下载并核对摘要。日常核对 Release 附件的完整摘要与字节数、Pages 首页和安装页、安装清单、匿名 HEAD 和分段内容。私有回执写入交付记录旁。交付 Safari 安装页，另行记录真机安装、启动与业务验收结果。
 
-公开的 Ad Hoc 包内含已登记设备的标识。只分发已获准公开下载的开发包，安装链接仅分享给相关测试人员。
+## 发布与恢复
+
+- 每个版本使用独立标签，例如 `journal-1.0-84`。仅上传已重新验签的 IPA 到预发布草稿。在临时副本中只提交安装页、清单、可用图标及首页，等待 GitHub Pages 可用后公开草稿。不要把 IPA 放进 Git 历史或把跨仓库写入凭据交给 preview。
+- 若中断，核对进度后用原包、原记录和相同参数重试。已有同摘要附件会复用，标签冲突或内容不同会停止。安装页已经部署、草稿尚未公开时，下载暂不可用。完成匿名验证后再交付链接。
+- 每个 App 按公开时间保留最近三个受管版本。新版本验证成功才清理更早的相同 App 预发布和对应安装页，保留 Git 标签，跳过草稿和无关附件。清理失败时保留新版本和回执，可重试清理。删除公开附件不能撤回已被下载的副本。
+- 新增 App 或嵌入目标时同步修改 `prepare.py` 的身份表、`artifact.py` 的目标和交付记录检查、私有仓库入口与测试。运行 `python3 -B -m unittest test_publish` 可在本地临时 Git 仓库验证，无需真实发布。
