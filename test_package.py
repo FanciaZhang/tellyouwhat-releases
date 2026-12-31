@@ -22,7 +22,7 @@ class LocalPackage(unittest.TestCase):
         self.main.mkdir(parents=True)
         self.summary = dict(result="Passed", passedTests=2, totalTestCount=2, failedTests=0, skippedTests=0)
         self.args = argparse.Namespace(app="journal", source=SHA, version="1.0", build="8",
-                                       output=self.home / "delivery", team="TEAM", only_testing=[])
+                                       output=self.home / "delivery", team="TEAM", only_testing=[], allow_provisioning_updates=False)
         (self.home / "export").mkdir()
         (self.home / "export/My App.ipa").write_bytes(b'signed ipa')
 
@@ -42,6 +42,8 @@ class LocalPackage(unittest.TestCase):
                     patch.object(package, "output", return_value=json.dumps(self.summary)):
                 package.package_local(self.args, self.home, TREE)
             self.assertEqual([c.args[1] for c in xc.call_args_list], ['test', 'archive', 'export'])
+            for call in xc.call_args_list:
+                self.assertNotIn("-allowProvisioningUpdates", call.args)
             self.assertIn('Debug', xc.call_args_list[1].args)
             self.assertIn('CURRENT_PROJECT_VERSION=8', xc.call_args_list[1].args)
             options = plistlib.loads((self.home / 'ExportOptions.plist').read_bytes())
@@ -51,6 +53,16 @@ class LocalPackage(unittest.TestCase):
             self.assertEqual(export_record(app, self.args.output / 'checks.json', SHA, TREE),
                              ('1.0', '8', hashlib.sha256(b'signed ipa').hexdigest()))
             self.assertEqual((self.args.output / 'development.ipa').read_bytes(), b'signed ipa')
+
+    def test_provisioning_updates_require_explicit_opt_in(self):
+        self.args.allow_provisioning_updates = True
+        with patch.object(package, "source_tree", return_value=TREE), patch.object(package, "xcode") as xc, \
+                patch.object(package, "record_export"), patch.object(package, "output", return_value=json.dumps(self.summary)):
+            package.package_local(self.args, self.home, TREE)
+        self.assertEqual([c.args[1] for c in xc.call_args_list if "-allowProvisioningUpdates" in c.args],
+                         ["archive", "export"])
+        for call in xc.call_args_list:
+            self.assertNotIn("-allowProvisioningDeviceRegistration", call.args)
 
     def test_unverified_or_changed_input_has_no_success_receipt(self):
         with patch.object(package, 'inspect_package', side_effect=SystemExit('bad IPA')), self.assertRaises(SystemExit):

@@ -56,6 +56,8 @@ def xcode(work, name, *args):
     print(f"正在执行 {name}，日志 {path}", flush=True)
     with path.open("wb") as log:
         status = subprocess.run([queue, "xcodebuild", *args], stdout=log, stderr=subprocess.STDOUT)
+    if status.returncode and name == "export" and b"No profiles for" in path.read_bytes():
+        raise SystemExit(f"找不到匹配的描述文件。请配置 Ad Hoc 签名，或获准后使用 --allow-provisioning-updates。详见 {path}")
     require(status.returncode == 0, f"{name} 失败，详见 {path}")
 
 
@@ -112,11 +114,12 @@ def package_local(args, work, tree):
                                             "--path", results)), len(tests))
     require(source_tree(args.source) == tree, "验证期间源码发生了变化")
     archive = work / "development.xcarchive"
-    xcode(work, "archive", *config, "-destination", "generic/platform=iOS", "-archivePath", archive,
+    signing = ["-allowProvisioningUpdates"] if args.allow_provisioning_updates else []
+    xcode(work, "archive", *config, *signing, "-destination", "generic/platform=iOS", "-archivePath", archive,
           "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym", "archive")
     plist = work / "ExportOptions.plist"
     plist.write_bytes(plistlib.dumps(options(args.app, args.team)))
-    xcode(work, "export", "-exportArchive", "-archivePath", archive, "-exportOptionsPlist", plist,
+    xcode(work, "export", "-exportArchive", *signing, "-archivePath", archive, "-exportOptionsPlist", plist,
           "-exportPath", work / "export")
     record_export(args, work, tree, tests, summary)
 
@@ -164,6 +167,8 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--build", required=True)
     parser.add_argument("--output", required=True, type=Path, help="新的私有目录，须位于源码仓库外")
+    parser.add_argument("--allow-provisioning-updates", action="store_true",
+                        help="仅经授权使用，允许 Xcode 在归档和导出时访问开发者账号并更新签名资源")
     parser.add_argument("--only-testing", action="append", default=[], help="在固定的环境检查外追加定向用例")
     args = parser.parse_args()
     os.umask(0o077)

@@ -28,6 +28,8 @@ ipa="$out/development.ipa"
 record="$out/checks.json"
 ```
 
+默认使用本机已有的签名资源。缺少匹配的 Ad Hoc 描述文件时，先配置签名。获准让 Xcode 访问开发者账号并更新签名资源时，可给打包命令追加 `--allow-provisioning-updates`。脚本不请求注册新设备。
+
 脚本运行固定的环境测试，按需重复传入 `--only-testing 目标/类/方法` 追加用例。测试通过后归档并导出 Debug Ad Hoc 包，校验签名、环境和源码，再生成私有交付记录。可用时另存 `symbols.zip`。此步骤不安装、不发布，也不代替业务验收。
 
 健康或手记在公开 Release 前还会通过 SSH 调用 TEST 的 `--check-build`，匹配活动源码、镜像和构建名单；不会更改网关配置。设置 `TELLYOUWHAT_TEST_HOST`（已配置的 SSH 目标）和可选的 `TELLYOUWHAT_TEST_KEY`（本地密钥路径），或沿用已有的手记开发会话。使用预先信任的主机密钥。放行回执已过期或无法连接时先核对 TEST，重新取得回执后用原包重试。只读复核带上 `--admission` 也会检查当前网关。
